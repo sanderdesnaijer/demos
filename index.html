@@ -46,11 +46,19 @@
     },
     "mainEntity": {
       "@type": "ItemList",
-      "numberOfItems": 5,
+      "numberOfItems": 6,
       "itemListElement": [
         {
           "@type": "ListItem",
           "position": 1,
+          "name": "Laser Eyes",
+          "description": "Shoot laser beams from your eyes to your fingertips. Open your mouth to fire, fingers stay lit when you stop. MediaPipe face and hand tracking in a single HTML file.",
+          "url": "https://demos.sanderdesnaijer.com/demos/laser-eyes/",
+          "image": "https://demos.sanderdesnaijer.com/demos/laser-eyes/laser-eyes.webp"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
           "name": "Face Mesh Landmark Explorer",
           "description": "Interactive reference for all 478 MediaPipe Face Mesh landmark indices. Hover, filter by region, and copy coordinates.",
           "url": "https://demos.sanderdesnaijer.com/demos/face-mesh-explorer/",
@@ -58,7 +66,7 @@
         },
         {
           "@type": "ListItem",
-          "position": 2,
+          "position": 3,
           "name": "Map Gesture Controls",
           "description": "Zoom and pan maps with hand gestures using MediaPipe hand tracking and OpenLayers.",
           "url": "https://sanderdesnaijer.github.io/map-gesture-controls/demo/demo-controls-overview.html",
@@ -66,7 +74,7 @@
         },
         {
           "@type": "ListItem",
-          "position": 3,
+          "position": 4,
           "name": "MediaPipe Face Detection and Hand Tracking",
           "description": "Draw rainbow trails with your fingers and trigger face effects by opening your mouth.",
           "url": "https://demos.sanderdesnaijer.com/demos/mediapipe-rainbow/",
@@ -74,7 +82,7 @@
         },
         {
           "@type": "ListItem",
-          "position": 4,
+          "position": 5,
           "name": "Eyebrow Tetris",
           "description": "Face-controlled Tetris. Raise your eyebrows to rotate, open your mouth to drop.",
           "url": "https://eyebrow-tetris.sanderdesnaijer.com/",
@@ -82,7 +90,7 @@
         },
         {
           "@type": "ListItem",
-          "position": 5,
+          "position": 6,
           "name": "Pug's Hunt",
           "description": "Duck Hunt with hand tracking. Your webcam hand replaces the lightgun.",
           "url": "https://pugshunt.com/",
@@ -162,6 +170,35 @@
 
     <!-- Card grid -->
     <div class="card-grid">
+
+      <!-- Card: Laser Eyes step-by-step tutorial -->
+      <article class="card" onclick="window.location='demos/laser-eyes/'">
+        <img class="card-thumb" alt="Laser Eyes step-by-step tutorial" />
+        <div class="card-body">
+          <time class="card-date">May 2026</time>
+          <div class="card-badges">
+            <span class="badge badge--type">tutorial</span>
+            <span class="badge badge--ext">laser eyes</span>
+          </div>
+          <h2 class="card-title">
+            <a href="demos/laser-eyes/" id="card-laser-eyes-link">Laser Eyes</a>
+          </h2>
+          <p class="card-desc">Shoot laser beams from your eyes to your fingertips. Open your mouth to fire, fingers stay lit when you stop. MediaPipe face and hand tracking in a single HTML file.</p>
+          <div class="card-tags">
+            <span class="tag">MediaPipe</span>
+            <span class="tag">Face Mesh</span>
+            <span class="tag">Hand tracking</span>
+            <span class="tag">Webcam</span>
+            <span class="tag">JavaScript</span>
+          </div>
+        </div>
+        <footer class="card-footer">
+          <a class="card-footer-link" href="demos/laser-eyes/laser-eyes-steps.html" id="card-laser-eyes-tutorial">open tutorial →</a>
+          <div class="card-footer-divider" aria-hidden="true"></div>
+          <a class="card-footer-link card-footer-link--compact card-footer-link--right"
+            href="demos/laser-eyes/index.html" id="card-laser-eyes-demo">open demo →</a>
+        </footer>
+      </article>
 
       <!-- Card 1: Face Mesh Landmark Explorer -->
       <article class="card" onclick="window.location='demos/face-mesh-explorer/index.html'">
