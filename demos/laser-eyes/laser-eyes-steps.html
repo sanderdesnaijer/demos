@@ -78,17 +78,14 @@
   </div>
 
   <script type="module">
-    import {
-      FaceLandmarker,
-      HandLandmarker,
-      FilesetResolver,
-    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+    import { createLoadBar, fetchAll, explainError } from "./loader.js";
 
     // --- DOM ---
     const video  = document.getElementById("cam");
     const fx     = document.getElementById("fx");
     const ctx    = fx.getContext("2d");
     const status = document.getElementById("status");
+    const loadBar = createLoadBar();
 
     // --- Landmark indices ---
     const FACE = {
@@ -105,6 +102,8 @@
 
     // --- Tuning ---
     const MOUTH_OPEN    = 0.035;
+    const MOUTH_CLOSE   = 0.022;  // Step 10: hysteresis
+    const TRACKING_GRACE_MS = 250; // Step 10: hold last tracking result
     const EYEBROW_RAISE = 0.11;
     const FIRE_PER_FRAME = 12;
 
@@ -112,7 +111,7 @@
     const params = new URLSearchParams(window.location.search);
     const stepParam = parseInt(params.get("step") ?? "", 10);
     let currentStep = Number.isFinite(stepParam)
-      ? Math.min(Math.max(stepParam - 1, 0), 8)
+      ? Math.min(Math.max(stepParam - 1, 0), 9)
       : 0;
     let cameraReady = false;
     let faceLandmarker = null;
@@ -157,7 +156,11 @@
       },
       {
         label: "Step 9: Fire particles",
-        desc:  "HSL particles at impact point — the grand finale",
+        desc:  "HSL particles at impact point with additive blending",
+      },
+      {
+        label: "Step 10: Keep the beam steady",
+        desc:  "Mouth hysteresis + short tracking grace, so blur doesn't cut the laser",
       },
     ];
 
@@ -177,26 +180,40 @@
     }
 
     // --- MediaPipe ---
-    let filesetPromise = null;
+    const VISION_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+    const WASM_URL   = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+    const FACE_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+    const HAND_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
-    function getFileset() {
-      if (!filesetPromise) {
-        filesetPromise = FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-        );
+    // Library imported on demand, so the page and the load bar show right away
+    let visionPromise = null;
+
+    function getVision() {
+      if (!visionPromise) {
+        visionPromise = import(VISION_URL).then(async (vision) => ({
+          vision,
+          fileset: await vision.FilesetResolver.forVisionTasks(WASM_URL),
+        }));
       }
-      return filesetPromise;
+      return visionPromise;
+    }
+
+    // Download a model with progress, then create the landmarker from the bytes
+    async function loadModel(url, name) {
+      loadBar.step("Loading MediaPipe...");
+      const vision = getVision();
+      const [bytes] = await fetchAll([url], (loaded, total) =>
+        loadBar.progress(`Downloading ${name} model...`, loaded, total),
+      );
+      loadBar.step(`Starting ${name} tracking...`);
+      return { bytes, ...(await vision) };
     }
 
     async function initFaceLandmarker() {
       if (faceLandmarker) return;
-      const fileset = await getFileset();
-      faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-          delegate: "GPU",
-        },
+      const { bytes, vision, fileset } = await loadModel(FACE_MODEL_URL, "face");
+      faceLandmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetBuffer: bytes, delegate: "GPU" },
         runningMode: "VIDEO",
         numFaces: 1,
         outputFaceBlendshapes: false,
@@ -205,13 +222,9 @@
 
     async function initHandLandmarker() {
       if (handLandmarker) return;
-      const fileset = await getFileset();
-      handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-          delegate: "GPU",
-        },
+      const { bytes, vision, fileset } = await loadModel(HAND_MODEL_URL, "hand");
+      handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetBuffer: bytes, delegate: "GPU" },
         runningMode: "VIDEO",
         numHands: 2,
       });
@@ -226,10 +239,52 @@
       return Math.abs(lm[FACE.jaw.chin].y - lm[FACE.forehead.top].y);
     }
 
-    function mouthOpen(lm) {
+    let mouthIsOpen = false;
+
+    function mouthOpen(lm, steady = false) {
       const fh = faceHeight(lm);
       const dist = Math.abs(lm[FACE.mouth.upperLip].y - lm[FACE.mouth.lowerLip].y) / fh;
-      return { open: dist > MOUTH_OPEN, value: dist };
+      if (!steady) return { open: dist > MOUTH_OPEN, value: dist };
+      // Step 10: open above MOUTH_OPEN, closed below MOUTH_CLOSE, else keep state
+      if (dist > MOUTH_OPEN) mouthIsOpen = true;
+      else if (dist < MOUTH_CLOSE) mouthIsOpen = false;
+      return { open: mouthIsOpen, value: dist };
+    }
+
+    // Step 10: last good tracking results
+    let lastFace = null;
+    let lastFaceSeen = -Infinity;
+    let trackedHands = []; // [{ finger, seen }], at most two
+
+    // Step 10: each hand on its own clock, so missing one of two hands for a
+    // frame doesn't make both beams jump to the other finger
+    function trackHands(fingers, now) {
+      const previous = [...trackedHands];
+      const next = [];
+      for (const finger of fingers) {
+        let best = -1;
+        let bestDist = Infinity;
+        previous.forEach((h, i) => {
+          const d = Math.hypot(h.finger.x - finger.x, h.finger.y - finger.y);
+          if (d < bestDist) { bestDist = d; best = i; }
+        });
+        if (best !== -1) previous.splice(best, 1);
+        next.push({ finger, seen: now });
+      }
+      for (const h of previous) {
+        if (now - h.seen < TRACKING_GRACE_MS) next.push(h);
+      }
+      trackedHands = next.slice(0, 2);
+      return trackedHands;
+    }
+
+    // Step 10: drop a hand reported twice (fingertips almost on top of each other)
+    function uniqueFingers(fingers) {
+      const out = [];
+      for (const f of fingers) {
+        if (!out.some((o) => Math.hypot(o.x - f.x, o.y - f.y) < 0.04)) out.push(f);
+      }
+      return out;
     }
 
     function eyebrowRaise(lm) {
@@ -362,13 +417,18 @@
       const faceRes = faceLandmarker.detectForVideo(video, now);
       ctx.clearRect(0, 0, fx.width, fx.height);
 
-      const hasFace = faceRes.faceLandmarks && faceRes.faceLandmarks.length > 0;
-      if (!hasFace) {
+      const steady = step >= 9;
+      let lm = faceRes.faceLandmarks?.[0] ?? null;
+      if (lm) {
+        lastFace = lm;
+        lastFaceSeen = now;
+      } else if (steady && now - lastFaceSeen < TRACKING_GRACE_MS) {
+        lm = lastFace;
+      }
+      if (!lm) {
         updateAndDrawFire();
         return;
       }
-
-      const lm = faceRes.faceLandmarks[0];
 
       // Step 4: iris dots only
       if (step === 3) {
@@ -378,7 +438,7 @@
       }
 
       // Step 5: iris dots change color on mouth open
-      const mouth = mouthOpen(lm);
+      const mouth = mouthOpen(lm, steady);
 
       if (step === 4) {
         const color = mouth.open ? "#22c55e" : "red";
@@ -398,6 +458,10 @@
         for (let i = 0; i < handCount; i++) {
           const label = handRes.handednesses[i][0].categoryName;
           hands.push({ label, finger: handRes.landmarks[i][HAND.indexFingerTip] });
+        }
+        if (steady) {
+          hands = trackHands(uniqueFingers(hands.map((h) => h.finger)), now);
+          handCount = hands.length;
         }
       }
 
@@ -495,11 +559,21 @@
       if (n < 0 || n >= STEPS.length) return;
 
       // Run all init functions up to and including step n
-      for (let i = 0; i <= n; i++) {
-        if (STEPS[i].init) {
-          status.textContent = "Loading...";
-          await STEPS[i].init();
+      try {
+        for (let i = 0; i <= n; i++) {
+          if (STEPS[i].init) {
+            if (STEPS[i].init === initCamera && !cameraReady) {
+              loadBar.step("Starting camera...", "Allow camera access if your browser asks");
+            }
+            await STEPS[i].init();
+          }
         }
+        loadBar.done();
+      } catch (err) {
+        loadBar.error(explainError(err));
+        console.error(err);
+        updateUI();
+        return;
       }
 
       currentStep = n;

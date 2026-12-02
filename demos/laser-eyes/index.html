@@ -2,17 +2,49 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Laser Eyes</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Laser Eyes: MediaPipe Face and Hand Tracking Demo</title>
+  <meta name="description" content="Shoot laser beams from your eyes to your fingertips. Open your mouth to fire, raise your eyebrows to glow. MediaPipe face and hand tracking in the browser." />
+  <link rel="canonical" href="https://demos.sanderdesnaijer.com/demos/laser-eyes/" />
+  <meta name="robots" content="index, follow" />
+  <meta name="author" content="Sander de Snaijer" />
+
+  <meta property="og:site_name" content="Interactive Demos - Sander de Snaijer" />
+  <meta property="og:title" content="Laser Eyes: MediaPipe Face and Hand Tracking Demo" />
+  <meta property="og:description" content="Open your mouth to fire laser beams from your eyes to your fingertips. Runs entirely in your browser with MediaPipe and Canvas 2D." />
+  <meta property="og:url" content="https://demos.sanderdesnaijer.com/demos/laser-eyes/" />
+  <meta property="og:image" content="https://demos.sanderdesnaijer.com/demos/laser-eyes/laser-eyes.webp" />
+  <meta property="og:image:alt" content="Red laser beams from both eyes to two fingertips, drawing a heart shaped trail of fire" />
+  <meta property="og:type" content="website" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Laser Eyes: MediaPipe Face and Hand Tracking Demo" />
+  <meta name="twitter:description" content="Open your mouth to fire laser beams from your eyes to your fingertips. Runs entirely in your browser." />
+  <meta name="twitter:image" content="https://demos.sanderdesnaijer.com/demos/laser-eyes/laser-eyes.webp" />
+
   <link rel="stylesheet" href="style.css">
+
+  <script async src="https://www.googletagmanager.com/gtag/js?id=GA_PLACEHOLDER"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'GA_PLACEHOLDER');
+  </script>
 </head>
 <body>
-  <div id="status">Loading model...</div>
   <div class="stage">
     <div class="wrapper">
       <video id="cam" autoplay muted playsinline></video>
       <canvas id="fx"></canvas>
     </div>
   </div>
+  <nav class="links" aria-label="Related links">
+    <a href="https://pugshunt.com/play?weapon=laser">Play it in Pug's Hunt</a>
+    <a href="laser-eyes-steps.html">Step-by-step tutorial</a>
+    <a href="https://github.com/sanderdesnaijer/demos/tree/main/demos/laser-eyes" target="_blank" rel="noopener">Source</a>
+    <a href="https://demos.sanderdesnaijer.com">All demos</a>
+  </nav>
   <script type="module" src="script.js"></script>
 </body>
 </html>

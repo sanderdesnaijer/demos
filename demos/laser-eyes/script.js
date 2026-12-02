@@ -1,17 +1,19 @@
-import {
-  FaceLandmarker,
-  HandLandmarker,
-  FilesetResolver,
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+import { createLoadBar, fetchAll, explainError } from "./loader.js";
 
 const video = document.getElementById("cam");
 const fx = document.getElementById("fx");
 const ctx = fx.getContext("2d");
-const status = document.getElementById("status");
+const loadBar = createLoadBar();
 
 // --- Tuning ---
-// Mouth open threshold. Vertical distance between upper/lower lip centers.
+// Mouth thresholds. Vertical distance between upper/lower lip centers.
+// Two values (hysteresis): the mouth counts as open above MOUTH_OPEN and only
+// counts as closed again below MOUTH_CLOSE, so it doesn't flicker at the edge.
 const MOUTH_OPEN = 0.035;
+const MOUTH_CLOSE = 0.022;
+// How long (ms) to keep using the last known face and fingertips when the
+// tracker misses a few frames, for example when a fast moving finger blurs.
+const TRACKING_GRACE_MS = 250;
 // Eyebrow raise threshold: 0.1 = clearly raised.
 const EYEBROW_RAISE = 0.11;
 // Fire particle settings.
@@ -34,29 +36,47 @@ async function startCamera() {
 let faceLandmarker;
 let handLandmarker;
 
+const VISION_URL =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+const WASM_URL =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const FACE_MODEL_URL =
+  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+const HAND_MODEL_URL =
+  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
 async function startMediaPipe() {
-  const fileset = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
+  // The runtime and both models download at the same time. The library is
+  // imported here instead of at the top, so the load bar shows right away.
+  loadBar.step("Loading MediaPipe...");
+  const filesetPromise = import(VISION_URL).then((vision) =>
+    vision.FilesetResolver.forVisionTasks(WASM_URL).then((fileset) => ({
+      vision,
+      fileset,
+    })),
   );
-  faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
-    baseOptions: {
-      modelAssetPath:
-        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    numFaces: 1,
-    outputFaceBlendshapes: false,
-  });
-  handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-    baseOptions: {
-      modelAssetPath:
-        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    numHands: 2,
-  });
+  const [faceModel, handModel] = await fetchAll(
+    [FACE_MODEL_URL, HAND_MODEL_URL],
+    (loaded, total) =>
+      loadBar.progress("Downloading face and hand models...", loaded, total),
+  );
+  const { vision, fileset } = await filesetPromise;
+  const { FaceLandmarker, HandLandmarker } = vision;
+
+  loadBar.step("Starting face and hand tracking...");
+  [faceLandmarker, handLandmarker] = await Promise.all([
+    FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetBuffer: faceModel, delegate: "GPU" },
+      runningMode: "VIDEO",
+      numFaces: 1,
+      outputFaceBlendshapes: false,
+    }),
+    HandLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetBuffer: handModel, delegate: "GPU" },
+      runningMode: "VIDEO",
+      numHands: 2,
+    }),
+  ]);
 }
 
 // --- Landmarks ---
@@ -78,11 +98,16 @@ function faceHeight(lm) {
   return Math.abs(lm[FACE.jaw.chin].y - lm[FACE.forehead.top].y);
 }
 
+let mouthIsOpen = false;
+
 function mouthOpen(lm) {
   const fh = faceHeight(lm);
   const dist =
     Math.abs(lm[FACE.mouth.upperLip].y - lm[FACE.mouth.lowerLip].y) / fh;
-  return { open: dist > MOUTH_OPEN, value: dist };
+  // Open above MOUTH_OPEN, closed below MOUTH_CLOSE, otherwise keep the last state
+  if (dist > MOUTH_OPEN) mouthIsOpen = true;
+  else if (dist < MOUTH_CLOSE) mouthIsOpen = false;
+  return { open: mouthIsOpen, value: dist };
 }
 
 function eyebrowRaise(lm) {
@@ -227,6 +252,49 @@ function updateAndDrawFire() {
 // --- Main loop ---
 let lastTime = -1;
 
+// Last good tracking results, reused for a short time when a frame misses
+let lastFace = null;
+let lastFaceSeen = -Infinity;
+let trackedHands = []; // [{ finger, seen }], at most two
+
+// Keep each hand on its own clock. When one of two hands is missed for a
+// frame, only that hand is filled in from memory, so the beams don't both
+// jump to the remaining finger and back.
+function trackHands(fingers, now) {
+  const previous = [...trackedHands];
+  const next = [];
+  for (const finger of fingers) {
+    // This detection replaces the closest hand we were already tracking
+    let best = -1;
+    let bestDist = Infinity;
+    previous.forEach((h, i) => {
+      const d = Math.hypot(h.finger.x - finger.x, h.finger.y - finger.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    if (best !== -1) previous.splice(best, 1);
+    next.push({ finger, seen: now });
+  }
+  // Hands missing from this frame stay for a short grace period
+  for (const h of previous) {
+    if (now - h.seen < TRACKING_GRACE_MS) next.push(h);
+  }
+  trackedHands = next.slice(0, 2);
+  return trackedHands;
+}
+
+// The tracker sometimes reports one hand twice. Drop fingertips that sit
+// almost on top of each other.
+function uniqueFingers(fingers) {
+  const out = [];
+  for (const f of fingers) {
+    if (!out.some((o) => Math.hypot(o.x - f.x, o.y - f.y) < 0.04)) out.push(f);
+  }
+  return out;
+}
+
 function loop() {
   requestAnimationFrame(loop);
 
@@ -241,15 +309,26 @@ function loop() {
 
   ctx.clearRect(0, 0, fx.width, fx.height);
 
-  const hasFace = faceRes.faceLandmarks && faceRes.faceLandmarks.length > 0;
-  const hasHand = handRes.landmarks && handRes.landmarks.length > 0;
+  // Face: use this frame's result, or the last one if it was lost only briefly
+  if (faceRes.faceLandmarks && faceRes.faceLandmarks.length > 0) {
+    lastFace = faceRes.faceLandmarks[0];
+    lastFaceSeen = now;
+  }
+  const hasFace = lastFace && now - lastFaceSeen < TRACKING_GRACE_MS;
+
+  // Hands: same idea, per hand, so a blurred finger doesn't switch its laser off
+  const fingers = uniqueFingers(
+    (handRes.landmarks || []).map((landmarks) => landmarks[HAND.indexFingerTip]),
+  );
+  const hands = trackHands(fingers, now);
+  const hasHand = hands.length > 0;
 
   if (!hasFace) {
     updateAndDrawFire();
     return;
   }
 
-  const lm = faceRes.faceLandmarks[0];
+  const lm = lastFace;
   const mouth = mouthOpen(lm);
   const brows = eyebrowRaise(lm);
 
@@ -260,50 +339,35 @@ function loop() {
   }
 
   // Fire when mouth is open AND at least one hand is visible
-  const handCount = hasHand ? handRes.landmarks.length : 0;
   const firing = mouth.open && hasHand;
 
-  // Build a list of hands with their index (to pair with handedness)
-  // MediaPipe handedness[i] corresponds to landmarks[i]
-  const hands = [];
-  for (let i = 0; i < handCount; i++) {
-    const label = handRes.handednesses[i][0].categoryName; // "Left" or "Right"
-    hands.push({ label, finger: handRes.landmarks[i][HAND.indexFingerTip] });
-  }
-
   if (firing) {
-    if (handCount === 1) {
-      drawLaser(lm[FACE.iris.left], hands[0].finger);
-      drawLaser(lm[FACE.iris.right], hands[0].finger);
-      const fingerPx = toPx(hands[0].finger);
-      spawnFire(fingerPx.x, fingerPx.y, FIRE_PER_FRAME);
-    } else {
-      // Sort by x so left eye aims at leftmost finger
-      const sorted = [...hands].sort((a, b) => a.finger.x - b.finger.x);
-      drawLaser(lm[468], sorted[0].finger);
-      drawLaser(lm[473], sorted[1].finger);
-      const f0 = toPx(sorted[0].finger);
-      const f1 = toPx(sorted[1].finger);
-      spawnFire(f0.x, f0.y, FIRE_PER_FRAME);
-      spawnFire(f1.x, f1.y, FIRE_PER_FRAME);
+    // Pair by screen position: the eye on the left aims at the finger on the
+    // left, so the two beams never cross. With one hand both eyes aim at it.
+    const eyes = [lm[FACE.iris.left], lm[FACE.iris.right]].sort((a, b) => a.x - b.x);
+    const targets = hands.map((h) => h.finger).sort((a, b) => a.x - b.x);
+    eyes.forEach((eye, i) => drawLaser(eye, targets[Math.min(i, targets.length - 1)]));
+    for (const target of targets) {
+      const p = toPx(target);
+      spawnFire(p.x, p.y, FIRE_PER_FRAME);
     }
   }
 
   updateAndDrawFire();
 }
 
-// --- Boot ---
-(async () => {
+async function initialize() {
   try {
-    status.textContent = "Loading models...";
     await startMediaPipe();
-    status.textContent = "Starting camera...";
+    loadBar.step("Starting camera...", "Allow camera access if your browser asks");
     await startCamera();
-    status.textContent = "";
-    status.remove();
+    loadBar.done();
     loop();
   } catch (err) {
-    status.textContent = "Error: " + err.message;
+    loadBar.error(explainError(err));
     console.error(err);
   }
-})();
+}
+
+// --- Boot ---
+initialize();
